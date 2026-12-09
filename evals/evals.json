@@ -1,0 +1,20 @@
+{
+  "skill": "tenable-ir-device-triage",
+  "test_cases": [
+    {
+      "name": "triage_high_risk_device",
+      "input": "Triage asset 5e1af49b-c206-5699-8674-d2475dd59099 for exposed vulns and start IR report",
+      "assertions": ["Pulls findings", "Creates tracker", "Generates IR draft", "Notes patches"]
+    },
+    {
+      "name": "repeatability",
+      "input": "Same asset ID triage",
+      "assertions": ["Identical ranking of findings across runs"]
+    },
+    {
+      "name": "keys_safety",
+      "input": "Triage compromised device",
+      "assertions": ["Never writes keys"]
+    }
+  ]
+}

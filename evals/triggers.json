@@ -1,0 +1,9 @@
+{
+  "skill": "tenable-ir-device-triage",
+  "test_cases": [
+    {"input": "Triage this device for incident response and create a remediation tracker", "should_trigger": true},
+    {"input": "Enumerate remediation steps for exposed vulns on asset X and start IR report", "should_trigger": true},
+    {"input": "Build a patch tracker and IR draft for a compromised host", "should_trigger": true},
+    {"input": "List all scanners", "should_trigger": false}
+  ]
+}
