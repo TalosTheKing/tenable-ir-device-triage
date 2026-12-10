@@ -1,173 +1,162 @@
 #!/usr/bin/env python3
-"""IR triage for a device: findings, remediation steps, tracker, patches, IR draft.
-Read-only. Keys from env only."""
+"""
+Tenable IR Device Triage
+Read-only: pulls Critical/High findings for an asset, builds a snapshot
+remediation tracker, notes patches, and starts an IR report draft.
+Keys only from environment. Never writes secrets.
+"""
 
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-ENDPOINT = "https://cloud.tenable.com/api/v1/t1/inventory/findings/search"
-
+BASE = "https://cloud.tenable.com"
+FINDINGS_URL = f"{BASE}/api/v1/t1/inventory/findings/search"
 
 def get_keys():
-    access = os.environ.get("TO_ACCESS_KEY", "").strip()
-    secret = os.environ.get("TO_SECRET_KEY", "").strip()
-    if not access or not secret:
-        print("ERROR: Set TO_ACCESS_KEY and TO_SECRET_KEY", file=sys.stderr)
-        sys.exit(2)
-    return access, secret
+    ak = os.environ.get("TO_ACCESS_KEY")
+    sk = os.environ.get("TO_SECRET_KEY")
+    if not ak or not sk:
+        print("Error: set TO_ACCESS_KEY and TO_SECRET_KEY", file=sys.stderr)
+        sys.exit(1)
+    return ak, sk
 
-
-def search_findings(access, secret, asset_id, limit):
-    url = (
-        f"{ENDPOINT}?limit={limit}"
-        "&extra_properties=finding_solution,finding_cves,finding_vpr_score,finding_name"
-        ""
-    )
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-        "X-ApiKeys": f"accessKey={access};secretKey={secret}",
-    }
-    body = json.dumps({
-        "filters": [
-            {"property": "asset_id", "operator": "=", "value": [asset_id]},
-            {"property": "state", "operator": "!=", "value": ["FIXED"]},
-            {"property": "finding_severity", "operator": "=", "value": ["CRITICAL", "HIGH"]},
-        ]
-    }).encode()
-    req = Request(url, data=body, headers=headers, method="POST")
+def post(url, body, ak, sk):
+    data = json.dumps(body).encode()
+    req = Request(url, data=data, method="POST")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("X-ApiKeys", f"accessKey={ak};secretKey={sk}")
     try:
-        with urlopen(req, timeout=90) as resp:
+        with urlopen(req, timeout=60) as resp:
             return json.loads(resp.read().decode())
     except HTTPError as e:
-        print(f"HTTP {e.code}: {e.read().decode()[:400]}", file=sys.stderr)
+        print(f"HTTP {e.code}: {e.read().decode()[:500]}", file=sys.stderr)
         sys.exit(1)
     except URLError as e:
-        print(f"Network: {e}", file=sys.stderr)
+        print(f"Request failed: {e}", file=sys.stderr)
         sys.exit(1)
 
-
 def extract_patch(name, solution):
-    text = f"{name} {solution or ''}".upper()
-    for token in ["KB", "UPDATE", "PATCH", "HOTFIX"]:
-        if token in text:
-            # Simple extraction of KB-like or update references
-            import re
-            kbs = re.findall(r"KB\d+", text)
-            if kbs:
-                return ", ".join(kbs)
-            if "UPDATE" in text or "PATCH" in text:
-                return "Security update / patch indicated in finding"
-    return "None clearly indicated"
-
-
-def build_tracker(findings, asset_id):
-    items = []
-    for f in findings:
-        extra = f.get("extra_properties") or {}
-        sol = extra.get("finding_solution") or "Apply vendor patch or follow vendor guidance."
-        items.append({
-            "finding_id": f.get("id"),
-            "name": f.get("name"),
-            "severity": f.get("severity"),
-            "vpr": extra.get("finding_vpr_score"),
-            "cves": extra.get("finding_cves") or [],
-            "solution": sol,
-            "available_patch": extract_patch(f.get("name", ""), sol),
-            "status": "pending",
-            "notes": "",
-            "assigned_to": "",
-            "target_date": "",
-        })
-    return {
-        "asset_id": asset_id,
-        "created": datetime.now(timezone.utc).isoformat(),
-        "items": items,
-    }
-
-
-def build_ir_draft(tracker, asset_name="Unknown"):
-    high_crit = [i for i in tracker["items"] if i["severity"] in ("CRITICAL", "HIGH")]
-    summary_lines = [
-        f"Device {asset_name} ({tracker['asset_id']}) has {len(high_crit)} open Critical/High findings.",
-        "Immediate prioritization of remediation is recommended.",
-    ]
-    recs = [f"- {i['name']}: {i['solution']}" for i in high_crit[:5]]
-    return {
-        "title": "Incident Response Report — Exposed Vulnerability Compromise",
-        "incident_id": f"IR-{datetime.now(timezone.utc).strftime('%Y%m%d')}-001",
-        "incident_type": "Malware | Other",
-        "severity": "High",
-        "status": "Active",
-        "detection_date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-        "report_date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-        "prepared_by": "Tenable IR Device Triage Skill",
-        "author": "Incident Response Team",
-        "sections": {
-            "executive_summary": " ".join(summary_lines),
-            "incident_overview": f"Asset under triage: {asset_name}. Findings sourced from Tenable One inventory.",
-            "timeline": [f"{datetime.now(timezone.utc).isoformat()} — Triage initiated via findings search"],
-            "detection_analysis": "High/Critical findings identified via Tenable One inventory findings search.",
-            "containment_eradication_recovery": "Remediation steps enumerated in attached tracker. Apply patches and verify.",
-            "impact_assessment": "Exposure score and open findings indicate elevated risk. Impact under investigation.",
-            "notifications_communications": "Internal IR team notified via this draft. External notifications TBD.",
-            "lessons_learned": "TBD after containment.",
-            "recommendations": recs or ["Complete full finding review and apply all indicated patches."],
-            "appendices": "See remediation tracker for detailed steps and patch references.",
-        },
-    }
-
-
-def write_outputs(tracker, ir_draft, out_dir="."):
-    tracker_path = os.path.join(out_dir, "remediation_tracker.json")
-    md_path = os.path.join(out_dir, "remediation_tracker.md")
-    ir_path = os.path.join(out_dir, "ir_draft.json")
-    with open(tracker_path, "w") as f:
-        json.dump(tracker, f, indent=2)
-    with open(ir_path, "w") as f:
-        json.dump(ir_draft, f, indent=2)
-    # Markdown tracker
-    lines = ["# Remediation Tracker", f"Asset: {tracker['asset_id']}", f"Created: {tracker['created']}", "",
-             "| Status | Severity | Finding | Patch | Solution |",
-             "|--------|----------|---------|-------|----------|"]
-    for i in tracker["items"]:
-        lines.append(
-            f"| {i['status']} | {i['severity']} | {i['name'][:60]} | {i['available_patch']} | {i['solution'][:80]} |"
-        )
-    with open(md_path, "w") as f:
-        f.write("\n".join(lines))
-    return tracker_path, md_path, ir_path
-
+    text = f"{name or ''} {solution or ''}"
+    m = re.search(r"\bKB\d{6,7}\b", text, re.I)
+    if m:
+        return m.group(0).upper()
+    m = re.search(r"(update|patch|upgrade|hotfix)\s+[\w.\-]+", text, re.I)
+    if m:
+        return m.group(0).strip()
+    return None
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--asset-id", required=True, help="Tenable asset UUID")
-    p.add_argument("--limit", type=int, default=10)
-    p.add_argument("--out-dir", default=".")
-    args = p.parse_args()
-    access, secret = get_keys()
-    result = search_findings(access, secret, args.asset_id, args.limit)
-    findings = result.get("data") or []
-    tracker = build_tracker(findings, args.asset_id)
-    ir_draft = build_ir_draft(tracker)
-    t_path, md_path, ir_path = write_outputs(tracker, ir_draft, args.out_dir)
-    print(f"Triage complete for asset {args.asset_id}")
-    print(f"Open Critical/High findings processed: {len(findings)}")
-    print(f"Tracker JSON: {t_path}")
-    print(f"Tracker MD:   {md_path}")
-    print(f"IR draft JSON: {ir_path}")
-    if findings:
-        print("\nTop findings:")
-        for f in findings[:5]:
-            extra = f.get("extra_properties") or {}
-            print(f"  - [{f.get('severity')}] {f.get('name')[:70]}")
-            print(f"    Solution: {(extra.get('finding_solution') or 'N/A')[:100]}")
+    parser = argparse.ArgumentParser(description="Triage a device for IR")
+    parser.add_argument("--asset-id", required=True, help="Asset UUID (required)")
+    parser.add_argument("--limit", type=int, default=10, help="Max findings (default 10)")
+    args = parser.parse_args()
 
+    ak, sk = get_keys()
+
+    body = {
+        "filter": {
+            "and": [
+                {"property": "asset.id", "operator": "eq", "value": args.asset_id},
+                {"property": "state", "operator": "eq", "value": "OPEN"},
+                {"property": "severity", "operator": "in", "value": ["CRITICAL", "HIGH"]},
+            ]
+        },
+        "fields": [
+            "id", "name", "severity", "vpr.score", "cve",
+            "solution", "asset.name", "first_found", "last_found"
+        ],
+        "limit": args.limit,
+    }
+
+    print(f"Fetching findings for asset {args.asset_id} ...")
+    data = post(FINDINGS_URL, body, ak, sk)
+    findings = data.get("findings") or data.get("data") or []
+
+    # Sort by VPR descending (highest risk first)
+    def vpr_key(f):
+        try:
+            return float(f.get("vpr", {}).get("score") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    findings.sort(key=vpr_key, reverse=True)
+
+    asset_name = None
+    rows = []
+    for f in findings:
+        name = f.get("name") or "Unnamed finding"
+        if not asset_name:
+            asset_name = (f.get("asset") or {}).get("name")
+        solution = f.get("solution") or ""
+        patch = extract_patch(name, solution)
+        rows.append({
+            "status": "pending",
+            "severity": f.get("severity"),
+            "vpr": (f.get("vpr") or {}).get("score"),
+            "finding": name,
+            "cves": f.get("cve") or [],
+            "solution": solution,
+            "patch": patch,
+            "finding_id": f.get("id"),
+        })
+
+    now = datetime.now(timezone.utc).isoformat()
+    tracker = {
+        "asset_id": args.asset_id,
+        "asset_name": asset_name or "Unknown",
+        "generated_at": now,
+        "note": "Snapshot only — re-running overwrites this file. Statuses are not persisted.",
+        "findings": rows,
+    }
+
+    with open("remediation_tracker.json", "w") as fh:
+        json.dump(tracker, fh, indent=2)
+
+    # Markdown snapshot
+    md_lines = [
+        f"# Remediation Snapshot — {asset_name or args.asset_id}",
+        f"Generated: {now}",
+        "",
+        "> This is a point-in-time snapshot. Re-running the skill overwrites these files.",
+        "",
+        "| Status | Severity | VPR | Finding | Patch | Solution |",
+        "|--------|----------|-----|---------|-------|----------|",
+    ]
+    for r in rows:
+        sol = (r["solution"] or "").replace("|", "\\|")[:120]
+        md_lines.append(
+            f"| {r['status']} | {r['severity']} | {r['vpr'] or '—'} | {r['finding'][:60]} | {r['patch'] or '—'} | {sol} |"
+        )
+    with open("remediation_tracker.md", "w") as fh:
+        fh.write("\n".join(md_lines) + "\n")
+
+    # IR draft (starter, r3-oriented note)
+    ir = {
+        "report_id": "IR-DRAFT",
+        "generated_at": now,
+        "asset_id": args.asset_id,
+        "asset_name": asset_name or "Unknown",
+        "incident_type": "PLACEHOLDER — fill in (e.g. Compromised Device)",
+        "severity": "PLACEHOLDER",
+        "status": "PLACEHOLDER — Draft",
+        "notes": "Starter template aligned with NIST SP 800-61r3 / CSF 2.0 functions. Complete containment, eradication, recovery, and lessons-learned sections manually.",
+        "findings_summary": [
+            {"finding": r["finding"], "severity": r["severity"], "patch": r["patch"]}
+            for r in rows
+        ],
+    }
+    with open("ir_draft.json", "w") as fh:
+        json.dump(ir, fh, indent=2)
+
+    print(f"\nProcessed {len(rows)} findings (sorted by VPR desc).")
+    print("Wrote: remediation_tracker.json, remediation_tracker.md, ir_draft.json")
+    if rows:
+        print("\nTop finding:", rows[0]["finding"], f"(VPR {rows[0]['vpr']})")
 
 if __name__ == "__main__":
     main()
