@@ -12,6 +12,7 @@ import os
 import re
 import sys
 from datetime import datetime, timezone
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
@@ -35,7 +36,7 @@ def post(url, body, ak, sk):
         with urlopen(req, timeout=60) as resp:
             return json.loads(resp.read().decode())
     except HTTPError as e:
-        print(f"HTTP {e.code}: {e.read().decode()[:500]}", file=sys.stderr)
+        print(f"HTTP {e.code}: {e.read().decode()[:800]}", file=sys.stderr)
         sys.exit(1)
     except URLError as e:
         print(f"Request failed: {e}", file=sys.stderr)
@@ -60,44 +61,54 @@ def main():
     ak, sk = get_keys()
 
     body = {
-        "filter": {
-            "and": [
-                {"property": "asset.id", "operator": "eq", "value": args.asset_id},
-                {"property": "state", "operator": "eq", "value": "OPEN"},
-                {"property": "severity", "operator": "in", "value": ["CRITICAL", "HIGH"]},
-            ]
-        },
-        "fields": [
-            "id", "name", "severity", "vpr.score", "cve",
-            "solution", "asset.name", "first_found", "last_found"
-        ],
-        "limit": args.limit,
+        "filters": [
+            {
+                "property": "asset_id",
+                "operator": "=",
+                "value": [args.asset_id],
+            },
+            {
+                "property": "state",
+                "operator": "=",
+                "value": ["ACTIVE"],
+            },
+            {
+                "property": "finding_severity",
+                "operator": "=",
+                "value": ["CRITICAL", "HIGH"],
+            },
+        ]
     }
 
-    print(f"Fetching findings for asset {args.asset_id} ...")
-    data = post(FINDINGS_URL, body, ak, sk)
-    findings = data.get("findings") or data.get("data") or []
+    query = {
+        "limit": str(args.limit),
+        "extra_properties": "finding_vpr_score,finding_solution,asset_name",
+        "sort": "finding_vpr_score:desc",
+    }
+    url = f"{FINDINGS_URL}?{urlencode(query)}"
 
-    # Sort by VPR descending (highest risk first)
-    def vpr_key(f):
-        try:
-            return float(f.get("vpr", {}).get("score") or 0)
-        except (TypeError, ValueError):
-            return 0.0
-    findings.sort(key=vpr_key, reverse=True)
+    print(f"Fetching findings for asset {args.asset_id} ...")
+    data = post(url, body, ak, sk)
+    findings = data.get("data") or data.get("findings") or []
 
     asset_name = None
     rows = []
     for f in findings:
         name = f.get("name") or "Unnamed finding"
+        extra = f.get("extra_properties") or {}
         if not asset_name:
-            asset_name = (f.get("asset") or {}).get("name")
-        solution = f.get("solution") or ""
+            asset_name = extra.get("asset_name")
+        solution = extra.get("finding_solution") or ""
+        vpr_raw = extra.get("finding_vpr_score")
+        try:
+            vpr = float(vpr_raw) if vpr_raw is not None else None
+        except (TypeError, ValueError):
+            vpr = None
         patch = extract_patch(name, solution)
         rows.append({
             "status": "pending",
             "severity": f.get("severity"),
-            "vpr": (f.get("vpr") or {}).get("score"),
+            "vpr": vpr,
             "finding": name,
             "cves": f.get("cve") or [],
             "solution": solution,
@@ -117,7 +128,6 @@ def main():
     with open("remediation_tracker.json", "w") as fh:
         json.dump(tracker, fh, indent=2)
 
-    # Markdown snapshot
     md_lines = [
         f"# Remediation Snapshot — {asset_name or args.asset_id}",
         f"Generated: {now}",
@@ -135,7 +145,6 @@ def main():
     with open("remediation_tracker.md", "w") as fh:
         fh.write("\n".join(md_lines) + "\n")
 
-    # IR draft (starter, r3-oriented note)
     ir = {
         "report_id": "IR-DRAFT",
         "generated_at": now,
@@ -153,10 +162,11 @@ def main():
     with open("ir_draft.json", "w") as fh:
         json.dump(ir, fh, indent=2)
 
-    print(f"\nProcessed {len(rows)} findings (sorted by VPR desc).")
+    print(f"\nProcessed {len(rows)} findings (API-sorted by VPR desc).")
     print("Wrote: remediation_tracker.json, remediation_tracker.md, ir_draft.json")
     if rows:
         print("\nTop finding:", rows[0]["finding"], f"(VPR {rows[0]['vpr']})")
+        print("Asset name:", asset_name or "Unknown")
 
 if __name__ == "__main__":
     main()
