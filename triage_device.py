@@ -61,11 +61,11 @@ def main():
     ak, sk = get_keys()
 
     # Documented filters format: array of {property, operator, value} with value as array of strings
-    # Valid operators include =, !=, >= ; states are ACTIVE, RESURFACED, FIXED
+    # Valid operators include = ; states are ACTIVE, RESURFACED, FIXED
     body = {
         "filters": [
             {
-                "property": "asset.id",
+                "property": "asset_id",
                 "operator": "=",
                 "value": [args.asset_id],
             },
@@ -75,7 +75,7 @@ def main():
                 "value": ["ACTIVE"],
             },
             {
-                "property": "severity",
+                "property": "finding_severity",
                 "operator": "=",
                 "value": ["CRITICAL", "HIGH"],
             },
@@ -92,7 +92,7 @@ def main():
 
     print(f"Fetching findings for asset {args.asset_id} ...")
     data = post(url, body, ak, sk)
-    findings = data.get("findings") or data.get("data") or []
+    findings = data.get("data") or data.get("findings") or []
 
     asset_name = None
     rows = []
