@@ -140,4 +140,33 @@ def main():
     for r in rows:
         sol = (r["solution"] or "").replace("|", "\\|")[:120]
         md_lines.append(
-            f"| {r['status']} | 
+            f"| {r['status']} | {r['severity']} | {r['vpr'] or '—'} | {r['finding'][:60]} | {r['patch'] or '—'} | {sol} |"
+        )
+    with open("remediation_tracker.md", "w") as fh:
+        fh.write("\n".join(md_lines) + "\n")
+
+    ir = {
+        "report_id": "IR-DRAFT",
+        "generated_at": now,
+        "asset_id": args.asset_id,
+        "asset_name": asset_name or "Unknown",
+        "incident_type": "PLACEHOLDER — fill in (e.g. Compromised Device)",
+        "severity": "PLACEHOLDER",
+        "status": "PLACEHOLDER — Draft",
+        "notes": "Starter template aligned with NIST SP 800-61r3 / CSF 2.0 functions. Complete containment, eradication, recovery, and lessons-learned sections manually.",
+        "findings_summary": [
+            {"finding": r["finding"], "severity": r["severity"], "patch": r["patch"]}
+            for r in rows
+        ],
+    }
+    with open("ir_draft.json", "w") as fh:
+        json.dump(ir, fh, indent=2)
+
+    print(f"\nProcessed {len(rows)} findings (API-sorted by VPR desc).")
+    print("Wrote: remediation_tracker.json, remediation_tracker.md, ir_draft.json")
+    if rows:
+        print("\nTop finding:", rows[0]["finding"], f"(VPR {rows[0]['vpr']})")
+        print("Asset name:", asset_name or "Unknown")
+
+if __name__ == "__main__":
+    main()
