@@ -60,8 +60,6 @@ def main():
 
     ak, sk = get_keys()
 
-    # Documented filters format: array of {property, operator, value} with value as array of strings
-    # Valid operators include = ; states are ACTIVE, RESURFACED, FIXED
     body = {
         "filters": [
             {
@@ -82,7 +80,6 @@ def main():
         ]
     }
 
-    # Query parameters for limit, extra properties, and sort
     query = {
         "limit": str(args.limit),
         "extra_properties": "finding_vpr_score,finding_solution,asset_name",
@@ -102,7 +99,6 @@ def main():
         if not asset_name:
             asset_name = extra.get("asset_name")
         solution = extra.get("finding_solution") or ""
-        # Safe VPR access
         vpr_raw = extra.get("finding_vpr_score")
         try:
             vpr = float(vpr_raw) if vpr_raw is not None else None
@@ -132,7 +128,6 @@ def main():
     with open("remediation_tracker.json", "w") as fh:
         json.dump(tracker, fh, indent=2)
 
-    # Markdown snapshot
     md_lines = [
         f"# Remediation Snapshot — {asset_name or args.asset_id}",
         f"Generated: {now}",
@@ -150,7 +145,6 @@ def main():
     with open("remediation_tracker.md", "w") as fh:
         fh.write("\n".join(md_lines) + "\n")
 
-    # IR draft
     ir = {
         "report_id": "IR-DRAFT",
         "generated_at": now,
